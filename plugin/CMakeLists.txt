@@ -117,7 +117,8 @@ endif()
 # below). The only things it contributes are the submodule's own dev tools,
 # which are excluded from the default build a few lines down. So skip it on
 # iOS and leave every other platform on the existing path.
-if (NOT T3K_IOS)
+# Lokal: unter Linux weglassen (die Werkzeuge im Submodul scheitern an CMake 4.5)
+if (NOT T3K_IOS AND NOT (UNIX AND NOT APPLE))
     add_subdirectory(NeuralAmpModelerCore)
 endif()
 

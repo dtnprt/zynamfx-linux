@@ -13,3 +13,10 @@ pkg_check_modules(GTK3 REQUIRED gtk+-3.0)
 list(FILTER GTK3_INCLUDE_DIRS EXCLUDE REGEX "freetype2$")
 include_directories(${GTK3_INCLUDE_DIRS})
 link_directories(${GTK3_LIBRARY_DIRS})
+
+# WebKitGTK: zynamfx enables JUCE_WEB_BROWSER for the in-editor TONE3000
+# browser. JUCE loads libwebkit2gtk at run time; only the headers are needed
+# here. Same freetype2 filter as for GTK above.
+pkg_check_modules(WEBKIT2GTK REQUIRED webkit2gtk-4.1)
+list(FILTER WEBKIT2GTK_INCLUDE_DIRS EXCLUDE REGEX "freetype2$")
+include_directories(${WEBKIT2GTK_INCLUDE_DIRS})
