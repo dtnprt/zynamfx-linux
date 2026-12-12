@@ -6,12 +6,12 @@
 // filter row and last page live in the BrowserState so the screen comes
 // back as it was left.
 //
-// The ← SELECT TONE row zooms with the window like everything else; the
-// body under it does not. It is counter-scaled by the window zoom and laid
-// out in screen pixels, so a bigger window shows more rather than bigger:
-// the search box and filter row keep their 1x height and widen with the
-// column, the cards keep their 1x height, widen to fill two columns, and go
-// three-up once three fit at kMinCardWidth.
+// Everything zooms with the window like the rest of the UI (it used to be
+// counter-scaled to 1x, which left it tiny next to a zoomed UI). A bigger
+// window still shows more rather than bigger: the root lays out in all the
+// design space the window holds, so the column widens (up to
+// kMaxColumnWidth), the cards widen to fill two columns and go three-up once
+// three fit at kMinCardWidth.
 //
 // Searching needs a TONE3000 session. Signed out, the screen is a preview
 // instead: the gear chips alone over TONE3000's trending feed (GET
@@ -56,6 +56,7 @@ public:
   // edge.
   static constexpr int kPadX = FilterBar::kBleed;
   static constexpr int kColumnWidth = design::kWidth - 2 * kPadX;
+  static constexpr int kMaxColumnWidth = 1800;
   static constexpr int kGridGap = 16;
   // The grid goes three-up once each card can be this wide (screen px):
   // 340 leaves the text column 188px beside the 112px image, room for a
@@ -97,7 +98,13 @@ private:
   bool signedOut() const { return !services_.session.authenticated(); }
   // The signed-out screen: the trending preview, or its sign-in page.
   bool preview() const { return signedOut() && !authPending(); }
-  float zoom() const { return static_cast<float>(services_.zoom.factor()); }
+  // The body is no longer counter-scaled: one design px is one design px.
+  float zoom() const { return 1.0f; }
+  // The column in a box w wide: the design column at least, then all but
+  // the side padding, capped at kMaxColumnWidth.
+  static int columnWidth(int w) {
+    return std::min(std::max(kColumnWidth, w - 2 * kPadX), std::min(w, kMaxColumnWidth));
+  }
   // Pre-mounted while an OAuth return still resolves its code exchange.
   bool authPending() const { return services_.session.authPending(); }
   // The search box's text becomes the query (Enter, ×, Escape).

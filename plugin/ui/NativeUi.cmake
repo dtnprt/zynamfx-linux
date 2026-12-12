@@ -91,4 +91,10 @@ function(t3k_add_native_ui target)
     # two meters ticking together would repaint the whole plate between them.
     target_compile_definitions(${target} PRIVATE
         $<$<PLATFORM_ID:Darwin>:JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1>)
+    # Linux: real full screen (F11) asks the window manager through Xlib
+    # (core/NativeFullScreen.cpp); JUCE itself only maximises.
+    if (UNIX AND NOT APPLE)
+        find_package(X11 REQUIRED)
+        target_link_libraries(${target} PRIVATE X11::X11)
+    endif()
 endfunction()

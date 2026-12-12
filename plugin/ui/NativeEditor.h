@@ -1,7 +1,8 @@
 // The plugin's editor: owns the backend, the services and the PluginRoot,
-// and manages a freely resizable window around the fixed 1024 x 720(+chrome)
-// design box. Independent horizontal and vertical scaling fills the editor;
-// independent window bounds persist in processor state.
+// and manages a freely resizable window. The user picks a zoom (Ctrl +/-/0,
+// Settings); the root is scaled by it and laid out in whatever design space
+// the window holds at that zoom, never less than the 1024 x 720(+chrome)
+// design box. Zoom and window size persist in processor state.
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -51,13 +52,19 @@ public:
 private:
   static constexpr int kMaxExtraHeight = 160;  // banner (~44) + hint bar (36) + headroom
   int designHeight() const { return design::kHeight + extraContentHeight_; }
-  double currentScale() const {
-    return juce::jmin(getWidth() / static_cast<double>(design::kWidth),
+  // The scale actually applied to the root: the chosen zoom, unless the
+  // window is too small for the design box at that zoom.
+  double effectiveScale() const {
+    return juce::jmin(zoom_, getWidth() / static_cast<double>(design::kWidth),
                       getHeight() / static_cast<double>(designHeight()));
   }
-  double maxStartScale() const;
-  void applyScaledSize(double scale);
+  // The largest zoom whose design box still fits the primary display
+  // (standalone only; a host owns the plugin window).
+  double maxFittingZoom() const;
+  juce::Rectangle<int> usableScreenArea() const;
+  void setZoom(double zoom);
   void updateResizeConstraints();
+  void toggleFullScreen();
   void fitRoot();
 
   // The per-machine preferences file. Every plugin instance in the process
@@ -111,6 +118,8 @@ private:
   // Declared before the root: PluginRoot reports its chrome height from its
   // constructor, which lands in setExtraContentHeight.
   int extraContentHeight_ = 0;
+  // The chosen zoom (Zoom::kMin..kMax).
+  double zoom_ = 1.0;
   // Guards resized() against persisting a size we didn't choose (see
   // parentHierarchyChanged).
   bool restoringSize_ = false;

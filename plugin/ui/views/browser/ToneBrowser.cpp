@@ -410,7 +410,7 @@ void ToneBrowser::paint(juce::Graphics& g) {
 void ToneBrowser::resized() {
   // Design space: the ← row, and the box the body fills under it.
   const int w = getWidth();
-  const int colW = std::min(kColumnWidth, w);
+  const int colW = columnWidth(w);
   back_.setTopLeftPosition((w - colW) / 2, kPadTop);
   signInBack_.setTopLeftPosition((w - colW) / 2, kPadTop);
   signedInAvatar_.setBounds(w/2 - 118, 45, 18, 18);
@@ -429,7 +429,7 @@ void ToneBrowser::resized() {
 // design px wide: that times the zoom.
 void ToneBrowser::layoutBody() {
   const int w = body_->getWidth(), h = body_->getHeight();
-  const int colW = std::min(juce::roundToInt(kColumnWidth * zoom()), w);
+  const int colW = columnWidth(w);
   const int colX = (w - colW) / 2;
   int y = 0;
   if (search_.isVisible()) {
@@ -466,7 +466,7 @@ void ToneBrowser::paintScrollFades(juce::Graphics& g) {
 void ToneBrowser::layoutContent() {
   const int w = scroller_->getWidth();
   if (w <= 0) return;
-  const int colW = std::min(juce::roundToInt(kColumnWidth * zoom()), w);
+  const int colW = columnWidth(w);
   const int colX = (w - colW) / 2;
   int y = 0;
 
@@ -500,7 +500,9 @@ void ToneBrowser::layoutContent() {
     // that precision and each card's edges snap where they land, as the CSS
     // grid does.
     const int gridTop = y;
-    const size_t cols = colW >= 3 * kMinCardWidth + 2 * kGridGap ? 3 : 2;
+    // Two columns at least, then as many as fit at kMinCardWidth (up to 4).
+    const size_t cols = static_cast<size_t>(
+        juce::jlimit(2, 4, (colW + kGridGap) / (kMinCardWidth + kGridGap)));
     const int cardW = (colW - static_cast<int>(cols - 1) * kGridGap) / static_cast<int>(cols);
     float rowY = static_cast<float>(y);
     for (size_t i = 0; i < cards_.size(); i += cols) {

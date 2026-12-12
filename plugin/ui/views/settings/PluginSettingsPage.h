@@ -20,7 +20,8 @@ namespace t3k::ui {
 class PluginSettingsPage : public FormStack,
                            private UiPrefs::Listener,
                            private ChainStore::Listener,
-                           private UpdateCheck::Listener {
+                           private UpdateCheck::Listener,
+                           private Zoom::Listener {
 public:
   static constexpr int kLogStatusMs = 3000;
   // Input calibration range, dBu (the parameter is normalised 0..1).
@@ -37,6 +38,8 @@ private:
   void prefChanged(const juce::String& key) override;
   void chainChanged(const ChainState& state) override;
   void updateNoticeChanged() override { syncFooter(); }
+  void zoomChanged() override { syncZoom(); }
+  void syncZoom();
   void syncPrefs();
   void syncParams();
   void syncFooter();
@@ -47,6 +50,8 @@ private:
 
   Services& services_;
 
+  FieldRow zoom_;
+  SelectField zoomSelect_{"Zoom"};
   ToggleRow infoBar_;
   // View-only toggles for the faceplate's gate / pitch groups; the
   // Faceplate shows a powered effect regardless.

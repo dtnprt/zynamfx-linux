@@ -162,6 +162,8 @@ private:
 PluginSettingsPage::PluginSettingsPage(Services& services)
     : FormStack(form::kSectionGap),
       services_(services),
+      zoom_("Zoom", "Size of the whole interface. Also Ctrl + / Ctrl - / Ctrl 0; F11 toggles full screen "
+                    "in the standalone app."),
       infoBar_("Show Info Bar",
                "Shows help text on hover explaining what elements do, plus keyboard shortcuts and a CPU meter."),
       showGate_("Show Gate", "Reduces unwanted noise like hum and hiss while you're playing."),
@@ -240,6 +242,21 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
       licenseNotice_("Powered by TONE3000. Catalog browsing through the TONE3000 API under your own key. Combined application: GNU AGPLv3; no warranty. "
                      "Original components retain their copyright and license notices.",
                      form::kSmallPx, theme::kSubtle) {
+  // Zoom: the shell applies it (and resizes the window to match).
+  {
+    std::vector<SelectField::Option> options;
+    for (double step : Zoom::kSteps) {
+      const auto value = juce::String(step, 2);
+      options.push_back({value, juce::String(juce::roundToInt(step * 100)) + " %", {}});
+    }
+    zoomSelect_.setOptions(std::move(options));
+  }
+  zoomSelect_.onChange = [this](const juce::String& v) { services_.zoom.request(v.getDoubleValue()); };
+  zoom_.content().add(zoomSelect_);
+  add(zoom_);
+  services_.zoom.addListener(this);
+  syncZoom();
+
   // Info Bar.
   infoBar_.onChange = [this](bool on) { services_.hints.setEnabled(on); };
   add(infoBar_);
@@ -376,9 +393,19 @@ PluginSettingsPage::PluginSettingsPage(Services& services)
 }
 
 PluginSettingsPage::~PluginSettingsPage() {
+  services_.zoom.removeListener(this);
   services_.updates.removeListener(this);
   services_.chain.removeListener(this);
   services_.prefs.removeListener(this);
+}
+
+void PluginSettingsPage::syncZoom() {
+  // The nearest step, so a zoom clamped to the screen still shows a value.
+  const double user = services_.zoom.user();
+  double best = Zoom::kSteps[0];
+  for (double step : Zoom::kSteps)
+    if (std::abs(step - user) < std::abs(best - user)) best = step;
+  zoomSelect_.setValue(juce::String(best, 2));
 }
 
 void PluginSettingsPage::prefChanged(const juce::String& key) {

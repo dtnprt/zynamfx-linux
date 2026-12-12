@@ -1,6 +1,7 @@
 #include "NativeEditor.h"
 
 #include "core/Fonts.h"
+#include "core/NativeFullScreen.h"
 #include "core/Theme.h"
 
 namespace t3k::ui {
@@ -94,21 +95,37 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
   // extraContentHeight_ is already set: the root reported its chrome from
   // its constructor (see setExtraContentHeight).
 
+  services_.zoom.onRequest = [this](double zoom) { setZoom(zoom); };
+
 #if JUCE_IOS
   // iOS gets one fixed, full-screen window: no corner drags, no host resize
   // request, no persisted scale. The kiosk window hands us its bounds and the
-  // root letterboxes into them (see fitRoot); an aspect constrainer would
-  // resolve the 4:3 screen by height and clip a third of the UI.
+  // root letterboxes into them (see fitRoot).
+  zoom_ = 1.0;
   setSize(design::kWidth, designHeight());
   setResizable(false, false);
 #else
   setResizable(true, true);
-  // The saved scale also exists in sessions created before pixel dimensions
-  // were persisted. Restoring from it normalizes older free-form windows.
-  const double savedScale = juce::jlimit(1.0, maxStartScale(), processor_.editorScale.load());
+  // The saved zoom (older sessions stored the window's scale, which is the
+  // same thing for them), capped so the design box fits the screen.
+  zoom_ = juce::jlimit(Zoom::kMin, juce::jmax(Zoom::kMin, maxFittingZoom()), processor_.editorScale.load());
+  services_.zoom.setUser(zoom_);
   updateResizeConstraints();
+  // The saved window size, at least the design box at this zoom; the
+  // standalone also keeps it on screen.
+  int w = processor_.editorWidth.load(), h = processor_.editorHeight.load();
+  if (w <= 0 || h <= 0) {
+    w = juce::roundToInt(design::kWidth * zoom_);
+    h = juce::roundToInt(designHeight() * zoom_);
+  }
+  w = juce::jmax(w, juce::roundToInt(design::kWidth * zoom_));
+  h = juce::jmax(h, juce::roundToInt(designHeight() * zoom_));
+  if (const auto area = usableScreenArea(); !area.isEmpty()) {
+    w = juce::jmin(w, area.getWidth());
+    h = juce::jmin(h, area.getHeight());
+  }
   restoringSize_ = true;
-  applyScaledSize(savedScale);
+  setSize(w, h);
   restoringSize_ = false;
 #endif
   // Separates a crash inside PluginRoot's construction (log stops at "Fonts
@@ -118,30 +135,86 @@ NativeEditor::NativeEditor(TONE3000Processor& owner)
 
 NativeEditor::~NativeEditor() = default;
 
-double NativeEditor::maxStartScale() const {
-  // In a DAW the host owns the plugin window, so the persisted scale is
-  // restored as-is there.
-  if (!StandaloneAudioSettings::isAvailable()) return design::kMaxScale;
-  const auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay();
-  if (display == nullptr) return design::kMaxScale;
-  // Fit the standalone window into the primary display's usable area, with
-  // headroom for the native title bar (GitHub issue #43; Mutter's 2x title
-  // bar is 37 logical px). Floor at 1.0: the design box is the hard minimum.
+juce::Rectangle<int> NativeEditor::usableScreenArea() const {
+  // In a DAW the host owns the plugin window.
+  if (!StandaloneAudioSettings::isAvailable()) return {};
+  const auto& displays = juce::Desktop::getInstance().getDisplays();
+  const auto* display = isShowing() ? displays.getDisplayForRect(getScreenBounds()) : displays.getPrimaryDisplay();
+  if (display == nullptr) return {};
+  // Headroom for the native title bar (GitHub issue #43; Mutter's 2x title
+  // bar is 37 logical px).
   constexpr int titleBarAllowance = 40;
-  const double fitW = display->userBounds.getWidth() / static_cast<double>(design::kWidth);
-  const double fitH =
-      (display->userBounds.getHeight() - titleBarAllowance) / static_cast<double>(designHeight());
-  return juce::jlimit(1.0, design::kMaxScale, juce::jmin(fitW, fitH));
+  return display->userBounds.getSmallestIntegerContainer().withTrimmedTop(titleBarAllowance);
 }
 
-void NativeEditor::applyScaledSize(double scale) {
-  setSize(juce::roundToInt(design::kWidth * scale), juce::roundToInt(designHeight() * scale));
+double NativeEditor::maxFittingZoom() const {
+  const auto area = usableScreenArea();
+  if (area.isEmpty()) return Zoom::kMax;
+  const double fitW = area.getWidth() / static_cast<double>(design::kWidth);
+  const double fitH = area.getHeight() / static_cast<double>(designHeight());
+  return juce::jmin(Zoom::kMax, fitW, fitH);
 }
 
 void NativeEditor::updateResizeConstraints() {
-  setResizeLimits(design::kWidth, designHeight(), juce::roundToInt(design::kWidth * design::kMaxScale),
-                  juce::roundToInt(designHeight() * design::kMaxScale));
-  getConstrainer()->setFixedAspectRatio(design::kWidth / static_cast<double>(designHeight()));
+  // Any size from the design box at the chosen zoom upwards: the root lays
+  // out in the extra room (maximised, full screen or dragged larger).
+  setResizeLimits(juce::roundToInt(design::kWidth * zoom_), juce::roundToInt(designHeight() * zoom_), 32768,
+                  32768);
+  getConstrainer()->setFixedAspectRatio(0.0);
+}
+
+void NativeEditor::setZoom(double zoom) {
+#if JUCE_IOS
+  juce::ignoreUnused(zoom);
+#else
+  zoom = juce::jlimit(Zoom::kMin, juce::jmax(Zoom::kMin, juce::jmin(Zoom::kMax, maxFittingZoom())), zoom);
+  if (juce::approximatelyEqual(zoom, zoom_)) {
+    services_.zoom.setUser(zoom_);
+    return;
+  }
+  const double ratio = zoom / zoom_;
+  zoom_ = zoom;
+  services_.zoom.setUser(zoom_);
+  processor_.editorScale.store(zoom_);
+  updateResizeConstraints();
+
+  // The window follows the zoom, so the same layout just gets bigger or
+  // smaller. A window that fills the screen (maximised or full screen)
+  // keeps its size and the layout reflows instead.
+  const auto area = usableScreenArea();
+  auto* peer = getPeer();
+  const bool fillsScreen =
+      (peer != nullptr && peer->isFullScreen()) ||
+      (!area.isEmpty() && getWidth() >= area.getWidth() - 8 && getHeight() >= area.getHeight() - 8);
+  int w = getWidth(), h = getHeight();
+  if (!fillsScreen) {
+    w = juce::roundToInt(w * ratio);
+    h = juce::roundToInt(h * ratio);
+  }
+  w = juce::jmax(w, juce::roundToInt(design::kWidth * zoom_));
+  h = juce::jmax(h, juce::roundToInt(designHeight() * zoom_));
+  if (!area.isEmpty()) {
+    w = juce::jmin(w, juce::jmax(area.getWidth(), getWidth()));
+    h = juce::jmin(h, juce::jmax(area.getHeight(), getHeight()));
+  }
+  if (w != getWidth() || h != getHeight())
+    setSize(w, h);
+  else
+    fitRoot();
+  processor_.editorWidth.store(getWidth());
+  processor_.editorHeight.store(getHeight());
+#endif
+}
+
+void NativeEditor::toggleFullScreen() {
+#if !JUCE_IOS
+  if (!StandaloneAudioSettings::isAvailable()) return;
+  auto* window = dynamic_cast<juce::ResizableWindow*>(getTopLevelComponent());
+  if (window == nullptr) return;
+  if (auto* peer = window->getPeer(); peer != nullptr && native::toggleFullScreen(peer->getNativeHandle()))
+    return;
+  window->setFullScreen(!window->isFullScreen());
+#endif
 }
 
 void NativeEditor::setExtraContentHeight(int total, int persistent) {
@@ -151,9 +224,6 @@ void NativeEditor::setExtraContentHeight(int total, int persistent) {
   // editor opens pre-sized for the chrome the UI will render on first paint.
   processor_.editorExtraHeight.store(juce::jlimit(0, kMaxExtraHeight, persistent));
   if (clamped == extraContentHeight_) return;
-#if !JUCE_IOS
-  const double scale = juce::jlimit(1.0, design::kMaxScale, currentScale());
-#endif
   extraContentHeight_ = clamped;
   // Before the constructor has sized us there is nothing to resize yet.
   if (getWidth() == 0) return;
@@ -162,21 +232,29 @@ void NativeEditor::setExtraContentHeight(int total, int persistent) {
   // The window is the screen; it cannot grow. Shrink the box to fit.
   fitRoot();
 #else
-  // Recompute the proportional size for the new chrome at the same zoom.
+  // The window only grows when the design box no longer fits at this zoom;
+  // otherwise the chrome takes its room from the content.
   updateResizeConstraints();
-  applyScaledSize(scale);
-  fitRoot();
+  const int minH = juce::roundToInt(designHeight() * zoom_);
+  if (getHeight() < minH)
+    setSize(getWidth(), minH);
+  else
+    fitRoot();
 #endif
 }
 
 void NativeEditor::fitRoot() {
-  // The host or iOS screen can supply bounds outside our constrainer.
-  // Fit uniformly, with any extra space shared between opposite edges.
-  const double scale = juce::jmax(0.05, currentScale());
+  // Scale by the zoom (less if the window is too small for the design box)
+  // and lay the root out in all the design space the window holds at that
+  // scale; any rest (only when the box is clamped) is shared between edges.
+  const double scale = juce::jmax(0.05, effectiveScale());
+  const int rootW = juce::jmax(design::kWidth, static_cast<int>(std::floor(getWidth() / scale + 0.001)));
+  const int rootH = juce::jmax(designHeight(), static_cast<int>(std::floor(getHeight() / scale + 0.001)));
   root_.setTransform(juce::AffineTransform::scale(static_cast<float>(scale)));
+  root_.setSize(rootW, rootH);
   services_.zoom.set(scale);
-  root_.setTopLeftPosition(juce::jmax(0, juce::roundToInt((getWidth() - design::kWidth * scale) * 0.5)),
-                           juce::jmax(0, juce::roundToInt((getHeight() - designHeight() * scale) * 0.5)));
+  root_.setTopLeftPosition(juce::jmax(0, juce::roundToInt((getWidth() - rootW * scale) * 0.5)),
+                           juce::jmax(0, juce::roundToInt((getHeight() - rootH * scale) * 0.5)));
 }
 
 void NativeEditor::paint(juce::Graphics& g) { g.fillAll(theme::kBlack); }
@@ -197,15 +275,16 @@ void NativeEditor::resized() {
   if (!loggedFirstResize_) {
     loggedFirstResize_ = true;
     trace("First resized: " + juce::String(getWidth()) + "x" + juce::String(getHeight()) +
-          " (scale " + formatScale(currentScale()) + ", extraHeight " +
+          " (scale " + formatScale(effectiveScale()) + ", extraHeight " +
           juce::String(extraContentHeight_) + ")");
   }
   fitRoot();
-  // Persist the user's (or host's) chosen scale; skip while correcting our
-  // own size. No chosen scale exists on iOS (the window is the screen).
+  // Persist the user's (or host's) chosen window size; skip while
+  // correcting our own size. The zoom is stored by setZoom. No chosen size
+  // exists on iOS (the window is the screen).
 #if !JUCE_IOS
   if (!restoringSize_) {
-    processor_.editorScale.store(currentScale());
+    processor_.editorScale.store(zoom_);
     processor_.editorWidth.store(getWidth());
     processor_.editorHeight.store(getHeight());
   }
@@ -219,6 +298,31 @@ void NativeEditor::resized() {
 // mouse work; only a text field, or a control the user Tabbed to, takes
 // them for itself (PluginRoot's focus policy).
 bool NativeEditor::keyPressed(const juce::KeyPress& key) {
+#if !JUCE_IOS
+  // Zoom like a browser: Ctrl + / Ctrl - / Ctrl 0 (Cmd on macOS), with or
+  // without Shift (the + sits on a shifted key on many layouts) and on the
+  // number pad. F11 toggles full screen in the standalone.
+  if (key.getModifiers().isCommandDown()) {
+    const int code = key.getKeyCode();
+    const auto ch = key.getTextCharacter();
+    if (code == '+' || code == '=' || ch == '+' || code == juce::KeyPress::numberPadAdd) {
+      setZoom(Zoom::step(zoom_, +1));
+      return true;
+    }
+    if (code == '-' || ch == '-' || code == juce::KeyPress::numberPadSubtract) {
+      setZoom(Zoom::step(zoom_, -1));
+      return true;
+    }
+    if (code == '0' || code == juce::KeyPress::numberPad0) {
+      setZoom(1.0);
+      return true;
+    }
+  }
+  if (key.getKeyCode() == juce::KeyPress::F11Key && StandaloneAudioSettings::isAvailable()) {
+    toggleFullScreen();
+    return true;
+  }
+#endif
   if (key == juce::KeyPress::spaceKey) return backend_.forwardKeyToHost(Backend::HostKey::space);
   if (key == juce::KeyPress::returnKey) return backend_.forwardKeyToHost(Backend::HostKey::enter);
   return false;
@@ -238,6 +342,12 @@ void NativeEditor::parentHierarchyChanged() {
     const int w = getWidth();
     const int h = getHeight();
     restoringSize_ = true;
+    // The standalone's window asks for minimise and close only, so window
+    // managers offer no maximise (and refuse to maximise it). Ask for all
+    // three; the guard stops the peer re-creation from looping back here.
+    if (StandaloneAudioSettings::isAvailable() &&
+        (window->getDesktopWindowStyleFlags() & juce::ComponentPeer::windowHasMaximiseButton) == 0)
+      window->setTitleBarButtonsRequired(juce::DocumentWindow::allButtons, false);
     window->setUsingNativeTitleBar(true);
     // Plugin wrappers read usesWindowsMultiTouch(); the standalone's window
     // owns the peer instead, so opt it in here (see NativeEditor.h).

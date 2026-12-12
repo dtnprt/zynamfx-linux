@@ -346,7 +346,11 @@ void Faceplate::paint(juce::Graphics& g) {
 }
 
 void Faceplate::resized() {
-  const auto content = getLocalBounds().reduced(kPadX, kPadY);
+  // In a window wider than the design box the controls would drift far
+  // apart; past kMaxSpread they stay together in the middle.
+  constexpr int kMaxSpread = 1400;
+  auto content = getLocalBounds().reduced(kPadX, kPadY);
+  if (content.getWidth() > kMaxSpread) content = content.withSizeKeepingCentre(kMaxSpread, content.getHeight());
   const int baseline = content.getBottom();  // every label slot ends here
   const int knobBottom = baseline + Knob::kEditorOverflow;
   const auto knobY = [&](int size) { return knobBottom - Knob::heightFor(size); };

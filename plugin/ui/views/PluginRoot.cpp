@@ -84,6 +84,7 @@ PluginRoot::PluginRoot(Services& services)
   services_.connection.addListener(this);
   services_.updates.addListener(this);
   services_.session.addListener(this);
+  services_.zoom.addListener(this);
   hintsVisible_ = services_.hints.enabled();
   updateChromeHeight();
   bannerChanged();
@@ -99,6 +100,7 @@ PluginRoot::~PluginRoot() {
   services_.loadFlow.onShowBrowser = nullptr;
   if (watchedParent_ != nullptr) watchedParent_->removeComponentListener(this);
   services_.session.removeListener(this);
+  services_.zoom.removeListener(this);
   services_.updates.removeListener(this);
   services_.connection.removeListener(this);
   services_.banners.removeListener(this);
@@ -172,7 +174,7 @@ void PluginRoot::syncAuthBrowser() {
   const bool want = flow.phase == ToneSession::AuthFlow::Phase::leaving && flow.authorizeUrl.isNotEmpty();
   if (want && authBrowser_ == nullptr) {
     services_.hints.setHover({});
-    authBrowser_ = std::make_unique<AuthBrowserPanel>(flow.authorizeUrl, flow.redirectUri);
+    authBrowser_ = std::make_unique<AuthBrowserPanel>(flow.authorizeUrl, flow.redirectUri, *this);
     authBrowser_->setBounds(getLocalBounds());
     authBrowser_->onClose = [this] { services_.session.cancelFlow(); };
     authBrowser_->onOpenExternal = [url = flow.authorizeUrl] { juce::URL(url).launchInDefaultBrowser(); };
@@ -183,6 +185,13 @@ void PluginRoot::syncAuthBrowser() {
     authBrowser_.reset();
   }
   if (authBrowser_ != nullptr) authBrowser_->setBounds(getLocalBounds());
+#endif
+}
+
+// The embedded TONE3000 page follows the UI's zoom.
+void PluginRoot::zoomChanged() {
+#if JUCE_WEB_BROWSER
+  if (authBrowser_ != nullptr) authBrowser_->refreshPageScale();
 #endif
 }
 
@@ -228,7 +237,15 @@ void PluginRoot::updateChromeHeight() {
   const int hintExtra = hintsVisible_ ? design::kHintHeight : 0;
   const int bannerExtra = bannerPhase_ != BannerPhase::hidden ? AppBanner::kHeight : 0;
   hintBar_.setVisible(hintsVisible_);
-  setSize(design::kWidth, design::kHeight + bannerExtra + hintExtra);
+  // The shell sizes us (at least the design box, more when the window has
+  // room); before it has, start at the design box.
+  const int minH = design::kHeight + bannerExtra + hintExtra;
+  if (getWidth() == 0)
+    setSize(design::kWidth, minH);
+  else if (getHeight() < minH)
+    setSize(getWidth(), minH);
+  else
+    resized();
   services_.shell.setExtraContentHeight(bannerExtra + hintExtra, hintExtra);
 }
 
@@ -500,10 +517,14 @@ void PluginRoot::resized() {
   // The banner strip, then the content column at its full height; while
   // the window has the strip's space but the banner isn't shown yet, the
   // gap at the bottom is black on black.
+  // The column takes all the room the shell gives us (the window can be
+  // larger than the design box); the meters, chain and browser grow with it.
   const int slotH = bannerPhase_ == BannerPhase::shown ? AppBanner::kHeight : 0;
-  banner_.setBounds(0, 0, design::kWidth, AppBanner::kHeight);
+  const int reservedH = bannerPhase_ == BannerPhase::waiting ? AppBanner::kHeight : 0;
+  banner_.setBounds(0, 0, getWidth(), AppBanner::kHeight);
   const int hintH = hintsVisible_ ? design::kHintHeight : 0;
-  auto column = juce::Rectangle<int>(0, slotH, design::kWidth, design::kHeight + hintH);
+  auto column = juce::Rectangle<int>(0, slotH, getWidth(), juce::jmax(0, getHeight() - slotH - reservedH));
+  const int belowColumn = getHeight() - column.getBottom();
   if (hintsVisible_) hintBar_.setBounds(column.removeFromBottom(hintH));
   header_.setBounds(column.removeFromTop(PluginHeader::kHeight));
   if (browser_) browser_->setBounds(column);  // the rest, faceplate included
@@ -513,7 +534,6 @@ void PluginRoot::resized() {
   if (tuner_) tuner_->setBounds(column);
 
   // The toast floats above the faceplate, measured from the overlay's bottom.
-  const int belowColumn = getHeight() - (slotH + design::kHeight + hintH);
   toast_.setBottomOffset(belowColumn + design::kPlateHeight + hintH + kToastGap);
 }
 

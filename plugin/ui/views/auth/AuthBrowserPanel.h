@@ -50,11 +50,15 @@ class AuthBrowserPanel : public juce::Component {
 public:
   static constexpr int kPad = 12, kHeaderHeight = 44;
 
-  AuthBrowserPanel(const juce::String& url, const juce::String& redirectUri);
+  // `context` is where the panel will live (the root): its on-screen scale
+  // seeds the page zoom before the panel is in the hierarchy.
+  AuthBrowserPanel(const juce::String& url, const juce::String& redirectUri, const juce::Component& context);
   ~AuthBrowserPanel() override;
 
   void paint(juce::Graphics& g) override;
   void resized() override;
+  // Re-zoom the page to the panel's current on-screen scale.
+  void refreshPageScale();
 
   // Close: abandon the flow (the owner cancels it).
   std::function<void()> onClose;
@@ -64,6 +68,11 @@ public:
   std::function<void()> onRedirected;
 
 private:
+  // Physical pixels per design px at `c`: the editor's zoom transform times
+  // the display scale. The webview renders at its own device scale, so the
+  // page is zoomed by this over its devicePixelRatio to match the UI.
+  static double physicalScaleOf(const juce::Component& c);
+  double pageScale_ = 1.0;
 #if JUCE_WEB_BROWSER
   class Browser;
   std::unique_ptr<Browser> browser_;

@@ -11,6 +11,22 @@ namespace t3k::ui {
 namespace {
 constexpr float kCorner = 10.0f;
 constexpr int kButtonGap = 8;
+
+#if JUCE_WEB_BROWSER && JUCE_LINUX
+// Runs at document start in every page of the flow: zooms the page so one
+// CSS px is as big as one design px of the UI around it. WebKitGTK renders
+// at its own device scale (devicePixelRatio) and knows nothing of the
+// editor's zoom or the desktop's fractional scale, so without this the page
+// came out a fraction of the UI's size.
+juce::String zoomScript(double scale) {
+  return "(function(){var target=" + juce::String(scale, 4) +
+         ";function apply(){var r=document.documentElement;if(!r)return false;"
+         "r.style.zoom=String(target/(window.devicePixelRatio||1));return true;}"
+         "window.__t3kSetScale=function(s){target=s;apply();};"
+         "if(!apply()){document.addEventListener('readystatechange',apply);}"
+         "document.addEventListener('DOMContentLoaded',apply);})();";
+}
+#endif
 }  // namespace
 
 #if JUCE_WEB_BROWSER
@@ -19,8 +35,10 @@ constexpr int kButtonGap = 8;
 // hop exists to hand us the authorization code, not to render in the panel.
 class AuthBrowserPanel::Browser final : public juce::WebBrowserComponent {
 public:
-  Browser(const juce::String& url, juce::String redirectUri, std::function<void()> onRedirected)
-      : redirect_(std::move(redirectUri)), onRedirected_(std::move(onRedirected)) {
+  Browser(const juce::String& url, juce::String redirectUri, std::function<void()> onRedirected, double scale)
+      : juce::WebBrowserComponent(options(scale)),
+        redirect_(std::move(redirectUri)),
+        onRedirected_(std::move(onRedirected)) {
     // Decoded first: JUCE's macOS goToURL escapes the whole string again.
     goToURL(authbrowser::webviewUrl(url));
   }
@@ -37,14 +55,43 @@ public:
     return false;
   }
 
+  void setPageScale(double scale) {
+#if JUCE_LINUX
+    evaluateJavascript("window.__t3kSetScale&&window.__t3kSetScale(" + juce::String(scale, 4) + ")");
+#else
+    juce::ignoreUnused(scale);
+#endif
+  }
+
 private:
+  static Options options(double scale) {
+    Options o;
+#if JUCE_LINUX
+    // User scripts only run with the native integration on; the page gets no
+    // native functions, only the empty bridge object.
+    o = o.withNativeIntegrationEnabled().withUserScript(zoomScript(scale));
+#else
+    juce::ignoreUnused(scale);
+#endif
+    return o;
+  }
+
   juce::String redirect_;
   std::function<void()> onRedirected_;
   bool handled_ = false;
 };
 #endif
 
-AuthBrowserPanel::AuthBrowserPanel(const juce::String& url, const juce::String& redirectUri) {
+double AuthBrowserPanel::physicalScaleOf(const juce::Component& c) {
+  double scale = juce::Component::getApproximateScaleFactorForComponent(&c) *
+                 juce::Desktop::getInstance().getGlobalScaleFactor();
+  if (auto* peer = c.getPeer()) scale *= peer->getPlatformScaleFactor();
+  return juce::jlimit(0.25, 8.0, scale);
+}
+
+AuthBrowserPanel::AuthBrowserPanel(const juce::String& url, const juce::String& redirectUri,
+                                   const juce::Component& context)
+    : pageScale_(physicalScaleOf(context)) {
   juce::ignoreUnused(redirectUri);
   addAndMakeVisible(openExternal_);
   addAndMakeVisible(close_);
@@ -55,9 +102,12 @@ AuthBrowserPanel::AuthBrowserPanel(const juce::String& url, const juce::String& 
     if (onClose) onClose();
   };
 #if JUCE_WEB_BROWSER
-  browser_ = std::make_unique<Browser>(url, redirectUri, [this] {
-    if (onRedirected) onRedirected();
-  });
+  browser_ = std::make_unique<Browser>(
+      url, redirectUri,
+      [this] {
+        if (onRedirected) onRedirected();
+      },
+      pageScale_);
   addAndMakeVisible(*browser_);
 #endif
 }
@@ -88,7 +138,20 @@ void AuthBrowserPanel::resized() {
   header.removeFromRight(close_.getWidth() + kButtonGap);
   openExternal_.setTopRightPosition(header.getRight(), header.getY() + (kHeaderHeight - openExternal_.getHeight()) / 2);
 #if JUCE_WEB_BROWSER
-  if (browser_ != nullptr) browser_->setBounds(r.withTrimmedTop(2));
+  if (browser_ != nullptr) {
+    browser_->setBounds(r.withTrimmedTop(2));
+    refreshPageScale();
+  }
+#endif
+}
+
+void AuthBrowserPanel::refreshPageScale() {
+#if JUCE_WEB_BROWSER
+  if (browser_ == nullptr || !isShowing()) return;
+  const double scale = physicalScaleOf(*this);
+  if (std::abs(scale - pageScale_) <= 0.001) return;
+  pageScale_ = scale;
+  browser_->setPageScale(scale);
 #endif
 }
 
